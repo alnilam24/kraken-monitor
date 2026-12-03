@@ -212,6 +212,7 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
     <form class="composer" id="forge-form" autocomplete="off">
       <textarea id="forge-input" rows="1" placeholder="Aufgabe für Forge …"></textarea>
       <button class="btn primary" id="forge-send">Start</button>
+      <button class="btn" id="forge-stop" type="button" hidden>Stopp</button>
     </form>
   </section>
 
@@ -781,6 +782,7 @@ function toolNode(e, pendingId) {
 }
 function forgeEventNode(e, pendingId) {
   if (e.kind === "user") return el("div", "msg-you", e.text);
+  if (e.kind === "question") return el("div", "msg-you", `Zwischenfrage: ${e.text}`);
   if (e.kind === "note") return el("div", "msg-note", e.text);
   if (e.kind === "tool") return toolNode(e, pendingId);
   if (!e.text && !e.thinking && !e.streaming) return el("div");
@@ -795,8 +797,11 @@ function renderForge(v) {
   if (document.activeElement !== $("forge-steps")) $("forge-steps").value = s.max_steps;
   $("forge-folder").textContent = s.folders && s.folders.length ? `Arbeitsordner: ${s.folders[0]}` : "Kein Ordner freigegeben (am PC einstellen)";
   forge.running = v.running;
-  $("forge-send").textContent = v.running ? "Stopp" : "Start";
-  $("forge-send").classList.toggle("primary", !v.running);
+  // Während Forge arbeitet: "Fragen" = Zwischenfrage (Forge unterbricht kurz, antwortet, macht weiter)
+  $("forge-send").textContent = v.running ? "Fragen" : "Start";
+  $("forge-stop").hidden = !v.running;
+  const hint = v.running ? "Zwischenfrage an Forge …" : "Aufgabe für Forge …";
+  if ($("forge-input").placeholder !== hint) $("forge-input").placeholder = hint;
   $("forge-clear").disabled = v.running;
   $("forge-usage").textContent = usageText(v.usage, "Sitzung");
   const a = v.activity;
@@ -816,13 +821,13 @@ $("forge-steps").addEventListener("change", (e) => act("forge_settings", { setti
 armButton($("forge-clear"), "Wirklich neu?", () => act("forge_clear", {}, "forge-error"));
 $("forge-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (forge.running) return act("forge_stop", {}, "forge-error");
   const input = $("forge-input");
   const text = input.value.trim();
   if (!text) return;
-  const r = await act("forge_send", { text }, "forge-error");
+  const r = await act(forge.running ? "forge_ask" : "forge_send", { text }, "forge-error");
   if (r && r.ok) { input.value = ""; sizeInput(input); }
 });
+$("forge-stop").addEventListener("click", () => act("forge_stop", {}, "forge-error"));
 $("forge-input").addEventListener("input", (e) => sizeInput(e.target));
 
 // ---------------------------------------------------------------- Bild und Video (gleicher Aufbau)
