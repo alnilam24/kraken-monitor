@@ -141,6 +141,34 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
       <h2>FMC AI</h2>
       <div id="pool-ai" class="dim">…</div>
     </div>
+    <div class="card" id="admin">
+      <h2>Kontrollraum</h2>
+      <div class="dim small" id="admin-off" hidden></div>
+      <div id="admin-on">
+        <div class="error" id="admin-error" hidden></div>
+        <div class="dim small" id="admin-state" style="margin-bottom:10px"></div>
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <label class="field">Modell<select id="admin-model"></select></label>
+          <div class="grid2">
+            <label class="field">Kontext<select id="admin-context"></select></label>
+            <label class="field">Zweit-PC<select id="admin-peer"><option value="1">mitrechnen</option><option value="0">nur dieser PC</option></select></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" id="admin-start" style="flex:1">Pool starten</button>
+            <button class="btn" id="admin-stop" style="flex:1">Pool stoppen</button>
+          </div>
+          <label class="row small" style="gap:10px"><input type="checkbox" id="admin-auto" style="width:22px;height:22px"><span>Kontext bei 90 % selbst erweitern <span class="dim" id="admin-auto-note"></span></span></label>
+          <div>
+            <div class="row small"><span style="flex:1">Regler Zweit-PC: <b id="admin-regler-val"></b></span><button class="btn" id="admin-regler-apply">Übernehmen</button></div>
+            <input type="range" id="admin-regler" min="0" max="16" step="1" style="width:100%;margin-top:8px;accent-color:var(--red)">
+            <div class="dim small" id="admin-regler-note"></div>
+          </div>
+          <div class="dim small" id="admin-peer-state"></div>
+          <details><summary>Modelle herunterladen</summary><div id="admin-catalog" style="display:flex;flex-direction:column;gap:8px;margin-top:8px;white-space:normal;color:var(--fg)"></div></details>
+          <details><summary>Protokoll</summary><pre id="admin-log" style="white-space:pre-wrap;font:11.5px/1.35 ui-monospace,Menlo,monospace;color:var(--muted);max-height:300px;overflow:auto;margin-top:6px"></pre></details>
+        </div>
+      </div>
+    </div>
   </section>
 
   <!-- Chat -->
@@ -354,8 +382,10 @@ async function tick() {
   let fast = false;
   try {
     const wanted = { pool: ["forge", "state"], chat: ["chat"], forge: ["forge"], image: ["image"], video: ["video"] }[tab];
-    const [p, ...rest] = await Promise.all([request("/api/pool"), ...wanted.map(view)]);
+    const [p, a, ...rest] = await Promise.all([request("/api/pool"),
+      tab === "pool" ? request("/api/admin").catch((err) => ({ offline: true, error: err.message })) : null, ...wanted.map(view)]);
     pool = p;
+    if (a) renderAdmin(a);
     wanted.forEach((name, i) => { views[name] = rest[i]; });
     banner(rest.some((v) => v && v.offline) ? "FMC AI läuft auf dem PC gerade nicht (Forum geschlossen?). Der Pool-Status geht trotzdem." : "");
     renderTop();
@@ -452,6 +482,119 @@ function renderPool() {
     ai.textContent = t.busy ? (t.status || "Beschäftigt") : t.generating ? "Chat schreibt …" : s.running ? "Kraken lernt" : "Bereit";
   } else ai.textContent = "Läuft nicht";
 }
+
+// ---------------------------------------------------------------- Kontrollraum (AI Pool steuern, über das Forum)
+
+const admin = { pool: null, reglerTouched: false, models: "", catalog: "" };
+const POOL_TEXT = { stopped: "aus", starting: "startet …", running: "läuft", stopping: "stoppt …", error: "Fehler" };
+const CONTEXTS = [8192, 16384, 32768, 65536, 131072];
+const gbText = (x) => Number(x).toLocaleString("de-DE", { maximumFractionDigits: 1 });
+async function adminAct(name, body) {
+  let r;
+  try {
+    r = await request(`/api/admin/${name}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  } catch (err) {
+    r = { error: err.message };
+  }
+  showError("admin-error", r && r.error);
+  setTimeout(tick, 300);
+  return r;
+}
+function renderAdmin(a) {
+  $("admin-off").hidden = !a.offline;
+  $("admin-on").hidden = Boolean(a.offline);
+  if (a.offline) {
+    $("admin-off").textContent = `${a.error} Starten und Stoppen geht dann nur am PC.`;
+    return;
+  }
+  admin.pool = a;
+  const s = a.settings || {};
+  const busy = ["starting", "running", "stopping"].includes(a.state);
+  const peer = a.peer || {};
+  $("admin-state").textContent = `Pool ${POOL_TEXT[a.state] || a.state}${a.external ? " (außerhalb des Forums gestartet)" : ""}`
+    + (busy && a.model ? ` · ${shortModel(a.model)}${a.pooled ? " · 2 PCs" : " · nur dieser PC"}` : "")
+    + (a.context && a.state === "running" ? ` · ${nf(a.context)} Kontext` : "") + (a.state === "error" && a.error ? ` · ${a.error}` : "");
+  const files = a.models.map((m) => m.file).join("|");
+  const select = $("admin-model");
+  if (files !== admin.models && document.activeElement !== select) {
+    admin.models = files;
+    select.replaceChildren(...a.models.map((m) => new Option(`${shortModel(m.file)} (${m.gb} GB)`, m.file)));
+    if (!a.models.length) select.append(new Option("Noch kein Modell", ""));
+  }
+  if (document.activeElement !== select && (busy || !admin.filled)) select.value = busy && a.model ? a.model : s.model || "";
+  const ctxSelect = $("admin-context");
+  const sizes = [...new Set([...CONTEXTS, Number(s.context || 16384), Number(a.ctx_max || 0)].filter(Boolean))].sort((x, y) => x - y);
+  if (sizes.join() !== admin.sizes && document.activeElement !== ctxSelect) {
+    admin.sizes = sizes.join();
+    ctxSelect.replaceChildren(...sizes.map((n) => new Option(`${nf(n)}${a.ctx_max && n > a.ctx_max ? " (wird gekappt)" : ""}`, String(n))));
+  }
+  if (document.activeElement !== ctxSelect && (busy || !admin.filled)) ctxSelect.value = String(busy && a.context ? a.context : s.context || 16384);
+  if (document.activeElement !== $("admin-peer") && (busy || !admin.filled)) {
+    const choice = (s.pool_on || {})[busy && a.model ? a.model : s.model];
+    $("admin-peer").value = (busy ? a.pooled : choice !== false) ? "1" : "0";
+  }
+  admin.filled = true;
+  for (const id of ["admin-model", "admin-context", "admin-peer"]) $(id).disabled = busy;
+  $("admin-peer").disabled = busy || !s.zweit_pc;
+  $("admin-start").disabled = busy || !a.models.length || !a.llama;
+  $("admin-stop").disabled = !["starting", "running"].includes(a.state) || a.external;
+  $("admin-auto").checked = s.auto_context !== false;
+  $("admin-auto-note").textContent = a.ctx_max ? `(bis ${nf(a.ctx_max)})` : "";
+  // Regler: so viel Grafikspeicher bleibt auf dem Zweit-PC frei
+  const r = a.regler || {};
+  const card = r.peer_gpu ? r.peer_gpu[1] / 1024 : 8;
+  const max = r.max === null || r.max === undefined ? card : Number(r.max);
+  $("admin-regler").max = String(Math.max(0, Math.min(Math.floor(card * 2), Math.floor(max * 2))));
+  admin.reglerSaved = Number(r.want || 0);
+  if (!admin.reglerTouched) $("admin-regler").value = String(Math.round(admin.reglerSaved * 2));
+  showRegler();
+  const on = a.pooled && ["starting", "running"].includes(a.state);
+  $("admin-regler-note").textContent = r.note || (on ? (r.active > 0 ? `Pool gibt ${gbText(r.active)} GB frei (${r.cpu_layers} Schichten rechnet dieser PC).` : "Pool nutzt die ganze Karte des Zweit-PCs.")
+    + (r.peer_gpu ? ` Zweit-PC: ${gbText(r.peer_gpu[0] / 1024)} von ${gbText(r.peer_gpu[1] / 1024)} GB belegt.` : "") : "");
+  $("admin-peer-state").textContent = !peer.host ? "Kein Zweit-PC eingetragen."
+    : peer.in_pool ? `Zweit-PC (${peer.host}) rechnet mit.` : peer.online === true ? `Zweit-PC (${peer.host}) online.`
+    : peer.online === false ? `Zweit-PC (${peer.host}) nicht erreichbar.` : `Zweit-PC (${peer.host}) wird geprüft …`;
+  const logBox = $("admin-log");
+  if (!logBox.closest("details").open || logBox.dataset.n !== String(a.log.length) + (a.log[a.log.length - 1] || "")) {
+    logBox.dataset.n = String(a.log.length) + (a.log[a.log.length - 1] || "");
+    logBox.textContent = a.log.length ? a.log.join("\n") : "Noch keine Ausgabe.";
+  }
+  renderCatalog(a.catalog || []);
+}
+function renderCatalog(catalog) {
+  const box = $("admin-catalog");
+  const key = JSON.stringify(catalog.map((c) => [c.file, c.have, c.download && c.download.state, c.download && Math.round((c.download.done / (c.download.total || 1)) * 100)]));
+  if (key === admin.catalog) return;
+  admin.catalog = key;
+  box.replaceChildren(...catalog.map((c) => {
+    const d = c.download;
+    const active = d && ["running", "checking"].includes(d.state);
+    const row = el("div", "row small");
+    const text = el("span", null, `${c.name} · ${gbText(c.gb)} GB`);
+    text.style.flex = "1";
+    row.append(text);
+    if (c.have) row.append(el("span", "chip ok", "vorhanden"));
+    else {
+      if (active) row.append(el("span", "dim", d.state === "checking" ? "prüft …" : `${Math.round((d.done / (d.total || 1)) * 100)} %`));
+      row.append(button(active ? "Abbrechen" : "Laden", "", () => adminAct(active ? "pool_cancel_download" : "pool_download", { file: c.file })));
+    }
+    return row;
+  }));
+}
+function showRegler() {
+  const gb = Number($("admin-regler").value) / 2;
+  $("admin-regler-val").textContent = gb === 0 ? "ganze Karte für den Pool" : `${gbText(gb)} GB frei`;
+  $("admin-regler-apply").disabled = Math.abs(gb - (admin.reglerSaved || 0)) < 0.25;
+}
+$("admin-regler").addEventListener("input", () => { admin.reglerTouched = true; showRegler(); });
+$("admin-regler-apply").addEventListener("click", async () => {
+  await adminAct("pool_regler", { gb: Number($("admin-regler").value) / 2 });
+  admin.reglerTouched = false;
+});
+$("admin-start").addEventListener("click", () => adminAct("pool_start", { model: $("admin-model").value,
+  context: Number($("admin-context").value), pool: $("admin-peer").value === "1" }));
+armButton($("admin-stop"), "Wirklich stoppen?", () => adminAct("pool_stop", {}));
+$("admin-auto").addEventListener("change", (e) => adminAct("pool_auto_context", { on: e.target.checked }));
 
 // ---------------------------------------------------------------- Nachrichten (Chat und Forge)
 
