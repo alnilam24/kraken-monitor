@@ -1,5 +1,6 @@
-# Kraken Monitor
+# FMC AI (Handy)
 
-Read-only phone view of Kraken's training (FMC AI). The page reads a status snapshot that the training
-PC uploads to a secret gist about once a minute; the gist ID is passed after the `#` in the link and is
-never sent to this site. No data lives in this repository.
+Handy-Oberfläche für FMC AI: AI Pool ansehen, Chat, Forge, Bild und Video. Diese Seite enthält keine Daten
+und keine Schlüssel. Alles kommt live von FMC Mobil (`fmc_mobil.py`) auf dem PC, das nur im eigenen Tailnet
+erreichbar ist (`tailscale serve`, kein Funnel) und nur Anfragen von freigegebenen Geräten und von dieser Seite
+annimmt. Ohne Tailscale auf dem Handy zeigt die Seite nur "PC nicht erreichbar".
